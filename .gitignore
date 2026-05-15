@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+*.egg-info/
+build/
+dist/
+submission.tar.gz
+submissions/*.tar.gz
+!submissions/v44_sparse_prod4_public_score_guard_elite285_changed59.tar.gz
+!submissions/v45_static_prize_overlay_elite286_public79.tar.gz
+graph_scorer.json
+graph_edge_ranker.json
+.DS_Store
+# Kaggle/local experiment artifacts
+kaggle-data/
+replays/
+logs/
+runs/
+compare/
+graph_edge_examples.jsonl
+sequence_examples.jsonl
+imitation_examples.jsonl
+graph_sequence_predictor.json
