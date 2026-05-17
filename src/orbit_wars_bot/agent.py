@@ -6,24 +6,11 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .game import (
-    distance,
-    first_planet_hit_on_ray,
-    fleet_speed,
-    parse_observation,
-    rotate_around_center,
-    safe_intercept_angle,
-)
+from .game import distance, first_planet_hit_on_ray, fleet_speed, parse_observation, rotate_around_center, safe_intercept_angle
 from .graph_features import CandidateEdge, DecisionContext, build_decision_contexts
 from .graph_model import LinearGraphScorer
 from .graph_sequence import GraphSequencePredictor
-from .heuristic import (
-    choose_move,
-    launch_has_bad_blocker,
-    launch_is_likely_to_hit_target,
-    planned_ships_required,
-    score_candidate,
-)
+from .heuristic import choose_move, launch_has_bad_blocker, launch_is_likely_to_hit_target, planned_ships_required, score_candidate
 from .memory import MemoryBank
 from .missions import (
     adaptive_rally_moves,
@@ -435,6 +422,8 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
         return False
 
     source = state.my_planets[0]
+    if source.production != 1:
+        return False
     shape = state.initial_planets or state.planets
     initial_by_id = {planet.id: planet for planet in shape}
     source_shape = initial_by_id.get(source.id, source)
@@ -451,26 +440,15 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
 
     cheap = sum(1 for planet, _gap in close_neutrals if planet.ships <= 12 and planet.production >= 2)
     high_value = sum(1 for planet, _gap in close_neutrals if planet.ships <= 24 and planet.production >= 4)
-    close_static_prize = any(
-        not planet.is_orbiting and planet.production >= 4 and planet.ships <= 12 and gap <= 25.0
-        for planet, gap in close_neutrals
-    )
-    if source.production == 1:
-        return (cheap >= 5 and high_value <= 1) or close_static_prize
-    if source.production >= 5:
-        return any(
-            not planet.is_orbiting and planet.production >= 5 and planet.ships <= 12 and gap <= 35.0
-            for planet, gap in close_neutrals
-        )
-    return False
+    return cheap >= 5 and high_value <= 1 or _public_heuristic_static_prize_recovery_map(state, source, close_neutrals)
 
 
 def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | int]]) -> list[list[float | int]]:
-    filtered_moves, blocked_target_ids = _public_heuristic_blocker_safe_moves(state, moves)
+    moves, blocked_target_ids = _public_heuristic_blocker_safe_moves(state, moves)
     if state.step > 14 or not _public_heuristic_exact_fanout_4p_opening_map(state):
-        return filtered_moves
+        return moves
 
-    enhanced = list(filtered_moves)
+    enhanced = list(moves)
     targeted_ids: set[int] = set()
     used_by_source: dict[int, int] = {}
     for raw in enhanced:
@@ -557,6 +535,23 @@ def _public_heuristic_blocker_safe_moves(state: Any, moves: list[list[float | in
             continue
         safe.append(move)
     return safe, blocked_target_ids
+
+
+def _public_heuristic_static_prize_recovery_map(state: Any, source: Any, close_neutrals: list[tuple[Any, float]]) -> bool:
+    if state.step > 8 or source.production != 1:
+        return False
+    for target, gap in close_neutrals:
+        current = state.planets_by_id.get(target.id, target)
+        if current.owner != -1 or current.is_orbiting or current.production < 4 or current.ships > 12 or gap > 25.0:
+            continue
+        ships = int(current.ships) + 1
+        if ships > source.ships:
+            continue
+        angle = safe_intercept_angle(source, current, ships, state.angular_velocity)
+        if angle is None:
+            continue
+        return True
+    return False
 
 
 def _public_heuristic_known_bad_moving_blocker(state: Any, source: Any, target: Any, ships: int, angle: float) -> bool:
