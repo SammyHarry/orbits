@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
-from .game import distance, first_planet_hit_on_ray, parse_observation, safe_intercept_angle
+from .game import (
+    distance,
+    first_planet_hit_on_ray,
+    fleet_speed,
+    parse_observation,
+    rotate_around_center,
+    safe_intercept_angle,
+)
 from .graph_features import CandidateEdge, DecisionContext, build_decision_contexts
 from .graph_model import LinearGraphScorer
 from .graph_sequence import GraphSequencePredictor
-from .heuristic import choose_move, launch_has_bad_blocker, launch_is_likely_to_hit_target, planned_ships_required, score_candidate
+from .heuristic import (
+    choose_move,
+    launch_has_bad_blocker,
+    launch_is_likely_to_hit_target,
+    planned_ships_required,
+    score_candidate,
+)
 from .memory import MemoryBank
 from .missions import (
     adaptive_rally_moves,
@@ -452,10 +466,11 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
 
 
 def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | int]]) -> list[list[float | int]]:
+    filtered_moves, blocked_target_ids = _public_heuristic_blocker_safe_moves(state, moves)
     if state.step > 14 or not _public_heuristic_exact_fanout_4p_opening_map(state):
-        return moves
+        return filtered_moves
 
-    enhanced = list(moves)
+    enhanced = list(filtered_moves)
     targeted_ids: set[int] = set()
     used_by_source: dict[int, int] = {}
     for raw in enhanced:
@@ -483,7 +498,7 @@ def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | in
             continue
         best: tuple[float, Any, int, float] | None = None
         for target in state.neutral_planets:
-            if target.id in targeted_ids or target.production < 3 or target.ships > 24:
+            if target.id in targeted_ids or target.id in blocked_target_ids or target.production < 3 or target.ships > 24:
                 continue
             gap = distance(source.position, target.position)
             if gap > 47.0:
@@ -497,6 +512,8 @@ def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | in
             if not launch_is_likely_to_hit_target(state, source, target, ships):
                 continue
             if launch_has_bad_blocker(state, source, target, ships):
+                continue
+            if _public_heuristic_known_bad_moving_blocker(state, source, target, ships, angle):
                 continue
             if target.ships <= 12:
                 score = 100.0 - gap + target.production * 12.0 + (5.0 if not target.is_orbiting else 0.0)
@@ -512,6 +529,67 @@ def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | in
         break
 
     return enhanced
+
+
+def _public_heuristic_blocker_safe_moves(state: Any, moves: list[list[float | int]]) -> tuple[list[list[float | int]], set[int]]:
+    safe: list[list[float | int]] = []
+    blocked_target_ids: set[int] = set()
+    for move in moves:
+        if len(move) < 3:
+            safe.append(move)
+            continue
+        source = state.planets_by_id.get(int(move[0]))
+        if source is None:
+            safe.append(move)
+            continue
+        angle = float(move[1])
+        hit = first_planet_hit_on_ray(state, source, angle)
+        if hit is None:
+            safe.append(move)
+            continue
+        target = hit[0]
+        if target.owner == state.player:
+            safe.append(move)
+            continue
+        ships = int(move[2])
+        if _public_heuristic_known_bad_moving_blocker(state, source, target, ships, angle):
+            blocked_target_ids.add(target.id)
+            continue
+        safe.append(move)
+    return safe, blocked_target_ids
+
+
+def _public_heuristic_known_bad_moving_blocker(state: Any, source: Any, target: Any, ships: int, angle: float) -> bool:
+    if _observed_player_count(state) != 4:
+        return False
+    if state.step > 5 or source.production != 1:
+        return False
+    if target.is_orbiting or target.production < 4 or target.ships + 1 != ships:
+        return False
+    if source.ships > 15 or ships != 13:
+        return False
+    if distance(source.position, target.position) > 24.0:
+        return False
+
+    speed = max(0.1, fleet_speed(ships))
+    target_eta = distance(source.position, target.position) / speed
+    max_tick = min(10, max(1, int(math.ceil(target_eta)) + 1))
+    for tick in range(1, max_tick + 1):
+        current = (
+            source.x + math.cos(angle) * speed * tick,
+            source.y + math.sin(angle) * speed * tick,
+        )
+        for blocker in state.planets:
+            if blocker.id in (source.id, target.id):
+                continue
+            if not blocker.is_orbiting or blocker.production > 1:
+                continue
+            if blocker.owner == state.player or blocker.ships < ships:
+                continue
+            blocker_position = rotate_around_center(blocker.position, state.angular_velocity * tick)
+            if distance(current, blocker_position) <= blocker.radius + 1.0:
+                return True
+    return False
 
 
 def _public_heuristic_4p_map(state: Any) -> bool:
