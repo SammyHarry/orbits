@@ -176,6 +176,42 @@ class PublicScore4pGateTests(unittest.TestCase):
         self.assertEqual(hit[0].id, 5)
         self.assertTrue(math.isfinite(float(moves[0][1])))
 
+    def test_high_production_source_grabs_cheap_static_prize(self):
+        planets = [
+            [1, 0, 70.0, 72.0, 1.0, 20, 5],
+            [2, 1, 25.0, 72.0, 1.0, 10, 5],
+            [3, 2, 72.0, 25.0, 1.0, 10, 5],
+            [4, 3, 25.0, 25.0, 1.0, 10, 5],
+            [5, -1, 86.0, 86.0, 2.4, 10, 5],
+            [6, -1, 88.0, 78.0, 1.0, 19, 1],
+            [7, -1, 62.0, 84.0, 1.0, 21, 2],
+            [8, -1, 90.0, 70.0, 1.7, 44, 4],
+            [9, -1, 92.0, 30.0, 2.1, 8, 3],
+            [10, -1, 70.0, 92.0, 1.7, 20, 3],
+            [11, -1, 55.0, 95.0, 1.0, 29, 1],
+            [12, -1, 20.0, 90.0, 1.0, 17, 1],
+            [13, -1, 10.0, 70.0, 1.7, 30, 2],
+            [14, -1, 10.0, 35.0, 2.4, 23, 4],
+            [15, -1, 28.0, 10.0, 1.0, 20, 1],
+            [16, -1, 50.0, 8.0, 2.1, 9, 3],
+            [17, -1, 74.0, 12.0, 1.7, 18, 2],
+            [18, -1, 95.0, 50.0, 1.0, 26, 1],
+            [19, -1, 40.0, 96.0, 2.1, 35, 3],
+            [20, -1, 96.0, 40.0, 1.0, 14, 1],
+        ]
+        initial = [[p[0], -1, *p[2:]] for p in planets]
+        state = parse_observation(_obs(planets, initial, step=2))
+
+        self.assertTrue(_public_heuristic_exact_fanout_4p_opening_map(state))
+        moves = _public_heuristic_exact_fanout_moves(state, [])
+
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0][0], 1)
+        self.assertEqual(moves[0][2], 11)
+        hit = first_planet_hit_on_ray(state, state.planets_by_id[1], float(moves[0][1]))
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0].id, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

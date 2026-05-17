@@ -29,7 +29,7 @@ from orbit_wars_bot.opponents import get_opponent
 from kaggle_import import load_orbit_wars_make
 
 SNAPSHOT_STEPS = (50, 100, 200)
-PROFILE_CHOICES = ("smoke", "gauntlet", "hard", "elite", "v40")
+PROFILE_CHOICES = ("smoke", "gauntlet", "hard", "elite", "v40", "v43")
 
 
 @dataclass(frozen=True)
@@ -109,6 +109,14 @@ def _suite_specs(profile: str) -> list[SuiteSpec]:
         return [
             SuiteSpec("2p_v40_oos", 2, v40, seeds, 11),
             SuiteSpec("4p_v40_oos", 4, v40, seeds, 11),
+        ]
+    if profile == "v43":
+        seeds = tuple(range(620, 640))
+        v43_archive = ROOT / "submissions" / "v43_publicscore4p_plus_exactfanout_elite285_public79.tar.gz"
+        v43 = f"submission:{v43_archive}"
+        return [
+            SuiteSpec("2p_v43_oos", 2, v43, seeds, 11),
+            SuiteSpec("4p_v43_oos", 4, v43, seeds, 11),
         ]
     if profile == "smoke":
         return [

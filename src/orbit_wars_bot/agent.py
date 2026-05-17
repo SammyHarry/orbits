@@ -401,8 +401,6 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
         return False
 
     source = state.my_planets[0]
-    if source.production != 1:
-        return False
     shape = state.initial_planets or state.planets
     initial_by_id = {planet.id: planet for planet in shape}
     source_shape = initial_by_id.get(source.id, source)
@@ -423,7 +421,14 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
         not planet.is_orbiting and planet.production >= 4 and planet.ships <= 12 and gap <= 25.0
         for planet, gap in close_neutrals
     )
-    return (cheap >= 5 and high_value <= 1) or close_static_prize
+    if source.production == 1:
+        return (cheap >= 5 and high_value <= 1) or close_static_prize
+    if source.production >= 5:
+        return any(
+            not planet.is_orbiting and planet.production >= 5 and planet.ships <= 12 and gap <= 35.0
+            for planet, gap in close_neutrals
+        )
+    return False
 
 
 def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | int]]) -> list[list[float | int]]:
