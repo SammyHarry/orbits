@@ -206,6 +206,100 @@ def summarize_replay_policy(replay: Any, replay_id: str = "") -> list[ReplayPoli
     return rows
 
 
+def opponent_profile_rows_from_replay(
+    replay: Any,
+    replay_id: str = "",
+    snapshot_steps: tuple[int, ...] = (20, 50, 100),
+) -> list[dict[str, object]]:
+    """Return replay rows that combine opponent archetype and loss-mode signals."""
+
+    steps = replay.get("steps", replay) if isinstance(replay, dict) else replay
+    if not isinstance(steps, list) or not steps:
+        return []
+
+    team_names = ((replay.get("info") or {}).get("TeamNames") or []) if isinstance(replay, dict) else []
+    final = steps[-1] if isinstance(steps[-1], list) else []
+    player_count = len(steps[0]) if isinstance(steps[0], list) else 0
+    launch_stats = {player: _opponent_profile_launch_stats(steps, player) for player in range(player_count)}
+    opening_launch_stats = {
+        player: _opponent_profile_launch_stats(steps, player, max_step=40) for player in range(player_count)
+    }
+    first_captures = {player: first_planet_gain_step(steps, player=player) for player in range(player_count)}
+    snapshots = {
+        player: {step: _economy_at_step(steps, player, step) for step in snapshot_steps}
+        for player in range(player_count)
+    }
+    final_economies = {player: _economy_at_step(steps, player, len(steps) - 1) for player in range(player_count)}
+    max_economies = {player: _max_economy(steps, player) for player in range(player_count)}
+
+    rows: list[dict[str, object]] = []
+    for player in range(player_count):
+        stats = launch_stats[player]
+        opening_stats = opening_launch_stats[player]
+        row: dict[str, object] = {
+            "replay_id": replay_id,
+            "player": player,
+            "player_count": player_count,
+            "team": team_names[player] if player < len(team_names) else "",
+            "reward": _reward(final, player),
+            "archetype": _launch_archetype(stats, len(steps) - 1),
+            "opening_archetype": _opening_launch_archetype(opening_stats, min(40, len(steps) - 1)),
+            "first_launch_step": stats["first_launch_step"],
+            "first_neutral_launch_step": stats["first_neutral_launch_step"],
+            "first_enemy_launch_step": stats["first_enemy_launch_step"],
+            "first_capture_step": first_captures[player],
+            "first_capture_delta": first_capture_delta_vs_fastest(steps, player=player),
+            "launches": stats["launches"],
+            "ships_launched": stats["ships_launched"],
+            "average_launch_size": _safe_rate(stats["ships_launched"], stats["launches"]),
+            "neutral_launches": stats["neutral_launches"],
+            "enemy_launches": stats["enemy_launches"],
+            "own_launches": stats["own_launches"],
+            "unknown_launches": stats["unknown_launches"],
+            "expansion_rate": _safe_rate(stats["neutral_launches"], stats["launches"]),
+            "aggression_rate": _safe_rate(stats["enemy_launches"], stats["launches"]),
+            "reinforcement_rate": _safe_rate(stats["own_launches"], stats["launches"]),
+            "capture_sized_neutral_launches": stats["capture_sized_neutral_launches"],
+            "neutral_capture_sized_rate": _safe_rate(stats["capture_sized_neutral_launches"], stats["neutral_launches"]),
+            "high_production_neutral_launches": stats["high_production_neutral_launches"],
+            "orbiting_neutral_launches": stats["orbiting_neutral_launches"],
+            "average_neutral_target_production": _safe_rate(
+                stats["neutral_target_production"],
+                stats["neutral_launches"],
+            ),
+            "opening_launches": opening_stats["launches"],
+            "opening_neutral_launches": opening_stats["neutral_launches"],
+            "opening_enemy_launches": opening_stats["enemy_launches"],
+            "opening_own_launches": opening_stats["own_launches"],
+            "opening_capture_sized_neutral_launches": opening_stats["capture_sized_neutral_launches"],
+            "opening_high_production_neutral_launches": opening_stats["high_production_neutral_launches"],
+            "opening_orbiting_neutral_launches": opening_stats["orbiting_neutral_launches"],
+            "opening_expansion_rate": _safe_rate(opening_stats["neutral_launches"], opening_stats["launches"]),
+            "opening_aggression_rate": _safe_rate(opening_stats["enemy_launches"], opening_stats["launches"]),
+            "opening_reinforcement_rate": _safe_rate(opening_stats["own_launches"], opening_stats["launches"]),
+            "opening_average_neutral_target_production": _safe_rate(
+                opening_stats["neutral_target_production"],
+                opening_stats["neutral_launches"],
+            ),
+        }
+        for step in snapshot_steps:
+            economy = snapshots[player][step]
+            row[f"planets_{step}"] = economy["planets"]
+            row[f"production_{step}"] = economy["production"]
+            row[f"ships_{step}"] = economy["ships"]
+            row[f"best_opponent_planets_{step}"] = _best_opponent_snapshot(snapshots, player, step, "planets")
+            row[f"best_opponent_production_{step}"] = _best_opponent_snapshot(snapshots, player, step, "production")
+            row[f"best_opponent_ships_{step}"] = _best_opponent_snapshot(snapshots, player, step, "ships")
+        row["final_planets"] = final_economies[player]["planets"]
+        row["final_production"] = final_economies[player]["production"]
+        row["final_ships"] = final_economies[player]["ships"]
+        row["max_planets"] = max_economies[player]["planets"]
+        row["max_production"] = max_economies[player]["production"]
+        row["loss_mode"] = _loss_mode(row, snapshot_steps)
+        rows.append(row)
+    return rows
+
+
 def _first_launch_rows_for_player(
     steps: list[Any],
     replay_id: str,
@@ -253,7 +347,231 @@ def _first_launch_rows_for_player(
                     target=target,
                 )
             )
-        return rows
+    return rows
+
+
+def _opponent_profile_launch_stats(
+    steps: list[Any],
+    player: int,
+    max_step: int | None = None,
+) -> dict[str, int | None]:
+    stats: dict[str, int | None] = {
+        "first_launch_step": None,
+        "first_neutral_launch_step": None,
+        "first_enemy_launch_step": None,
+        "first_own_launch_step": None,
+        "launches": 0,
+        "ships_launched": 0,
+        "neutral_launches": 0,
+        "enemy_launches": 0,
+        "own_launches": 0,
+        "unknown_launches": 0,
+        "capture_sized_neutral_launches": 0,
+        "high_production_neutral_launches": 0,
+        "orbiting_neutral_launches": 0,
+        "neutral_target_production": 0,
+    }
+    for step_index, step in enumerate(steps):
+        if max_step is not None and step_index > max_step:
+            break
+        if not isinstance(step, list) or player >= len(step) or not isinstance(step[player], dict):
+            continue
+        action = step[player].get("action")
+        if not isinstance(action, list) or not action:
+            continue
+        valid_moves = [move for move in action if _valid_move(move)]
+        if not valid_moves:
+            continue
+        observation = _decision_observation_for_action(steps, step_index, player, valid_moves)
+        state = parse_observation(observation)
+        for move in valid_moves:
+            ships = int(move[2])
+            category, target = _target_category_and_planet(state, int(move[0]), float(move[1]))
+            if stats["first_launch_step"] is None:
+                stats["first_launch_step"] = step_index
+            stats["launches"] = int(stats["launches"] or 0) + 1
+            stats["ships_launched"] = int(stats["ships_launched"] or 0) + ships
+            key = f"{category}_launches" if category in {"neutral", "enemy", "own"} else "unknown_launches"
+            stats[key] = int(stats[key] or 0) + 1
+            first_key = f"first_{category}_launch_step"
+            if first_key in stats and stats[first_key] is None:
+                stats[first_key] = step_index
+            if category != "neutral" or target is None:
+                continue
+            stats["neutral_target_production"] = int(stats["neutral_target_production"] or 0) + target.production
+            if ships > target.ships:
+                stats["capture_sized_neutral_launches"] = int(stats["capture_sized_neutral_launches"] or 0) + 1
+            if target.production >= 4:
+                stats["high_production_neutral_launches"] = int(stats["high_production_neutral_launches"] or 0) + 1
+            if target.is_orbiting:
+                stats["orbiting_neutral_launches"] = int(stats["orbiting_neutral_launches"] or 0) + 1
+    return stats
+
+
+def _launch_archetype(stats: dict[str, int | None], final_step: int) -> str:
+    launches = int(stats["launches"] or 0)
+    if launches == 0:
+        return "conservative_base_builder" if final_step >= 55 else "unknown"
+
+    neutral_launches = int(stats["neutral_launches"] or 0)
+    enemy_launches = int(stats["enemy_launches"] or 0)
+    own_launches = int(stats["own_launches"] or 0)
+    average_launch_size = _safe_rate(stats["ships_launched"], launches)
+    expansion_rate = _safe_rate(neutral_launches, launches)
+    aggression_rate = _safe_rate(enemy_launches, launches)
+    reinforcement_rate = _safe_rate(own_launches, launches)
+    neutral_capture_rate = _safe_rate(stats["capture_sized_neutral_launches"], neutral_launches)
+    average_neutral_production = _safe_rate(stats["neutral_target_production"], neutral_launches)
+    first_neutral = stats["first_neutral_launch_step"]
+    first_enemy = stats["first_enemy_launch_step"]
+
+    if launches >= 5 and average_launch_size <= 24.0 and aggression_rate >= 0.45:
+        return "swarm_pressure"
+    if enemy_launches >= 2 and (aggression_rate >= 0.35 or first_enemy is not None and first_enemy <= 30):
+        return "aggressor"
+    if own_launches >= 2 and reinforcement_rate >= 0.35:
+        return "reinforcement_consolidator"
+    if (
+        neutral_launches >= 1
+        and expansion_rate >= 0.60
+        and first_neutral is not None
+        and first_neutral <= 8
+        and neutral_capture_rate >= 0.60
+        and average_launch_size <= 32.0
+    ):
+        return "fast_exact_capturer"
+    if neutral_launches >= 2 and expansion_rate >= 0.55 and average_neutral_production >= 3.5:
+        return "value_density_expander"
+    if final_step >= 70 and launches <= 2:
+        return "conservative_base_builder"
+    if launches < 2:
+        return "unknown"
+    return "mixed"
+
+
+def _opening_launch_archetype(stats: dict[str, int | None], final_step: int) -> str:
+    launches = int(stats["launches"] or 0)
+    if launches == 0:
+        return "conservative_base_builder" if final_step >= 40 else "unknown"
+
+    neutral_launches = int(stats["neutral_launches"] or 0)
+    enemy_launches = int(stats["enemy_launches"] or 0)
+    own_launches = int(stats["own_launches"] or 0)
+    average_launch_size = _safe_rate(stats["ships_launched"], launches)
+    expansion_rate = _safe_rate(neutral_launches, launches)
+    aggression_rate = _safe_rate(enemy_launches, launches)
+    reinforcement_rate = _safe_rate(own_launches, launches)
+    neutral_capture_rate = _safe_rate(stats["capture_sized_neutral_launches"], neutral_launches)
+    average_neutral_production = _safe_rate(stats["neutral_target_production"], neutral_launches)
+    first_neutral = stats["first_neutral_launch_step"]
+    first_enemy = stats["first_enemy_launch_step"]
+
+    if own_launches >= 2 and reinforcement_rate >= 0.30:
+        return "reinforcement_consolidator"
+    if (
+        neutral_launches >= 1
+        and expansion_rate >= 0.55
+        and first_neutral is not None
+        and first_neutral <= 15
+        and neutral_capture_rate >= 0.55
+        and average_launch_size <= 35.0
+    ):
+        return "fast_exact_capturer"
+    if neutral_launches >= 2 and expansion_rate >= 0.55 and neutral_capture_rate < 0.50:
+        return "soft_neutral_expander"
+    if neutral_launches >= 2 and expansion_rate >= 0.55 and average_neutral_production >= 3.0:
+        return "value_density_expander"
+    if launches >= 5 and average_launch_size <= 24.0 and aggression_rate >= 0.45:
+        return "swarm_pressure"
+    if enemy_launches >= 2 and (aggression_rate >= 0.35 or first_enemy is not None and first_enemy <= 25 and enemy_launches >= 4):
+        return "aggressor"
+    if final_step >= 40 and launches <= 2:
+        return "conservative_base_builder"
+    if launches < 2:
+        return "unknown"
+    return "mixed"
+
+
+def _loss_mode(row: dict[str, object], snapshot_steps: tuple[int, ...]) -> str:
+    reward = row.get("reward")
+    if isinstance(reward, (float, int)) and reward > 0:
+        return "win"
+
+    if 50 in snapshot_steps:
+        if int(row.get("production_50") or 0) <= int(row.get("best_opponent_production_50") or 0) - 5:
+            return "production_deficit_50"
+        if int(row.get("planets_50") or 0) <= int(row.get("best_opponent_planets_50") or 0) - 2:
+            return "planet_deficit_50"
+
+    first_capture_delta = row.get("first_capture_delta")
+    if isinstance(first_capture_delta, int) and first_capture_delta > 6:
+        return "slow_opening"
+    if row.get("first_capture_step") is None:
+        return "no_capture"
+
+    if 100 in snapshot_steps:
+        if int(row.get("production_100") or 0) <= int(row.get("best_opponent_production_100") or 0) - 8:
+            return "production_deficit_100"
+        if int(row.get("ships_100") or 0) * 10 <= int(row.get("best_opponent_ships_100") or 0) * 7:
+            return "ship_deficit_100"
+
+    if int(row.get("final_planets") or 0) == 0:
+        return "eliminated"
+    if (
+        int(row.get("launches") or 0) >= 10
+        and float(row.get("aggression_rate") or 0.0) >= 0.55
+        and float(row.get("reinforcement_rate") or 0.0) < 0.10
+    ):
+        return "over_attack"
+    return "midgame_loss"
+
+
+def _economy_at_step(steps: list[Any], player: int, step_index: int) -> dict[str, int]:
+    if not steps:
+        return {"planets": 0, "production": 0, "ships": 0}
+    observation = _observation_dict(steps, min(max(0, step_index), len(steps) - 1), player)
+    state = parse_observation(observation)
+    planets = [planet for planet in state.planets if planet.owner == player]
+    fleets = [fleet for fleet in state.fleets if fleet.owner == player]
+    return {
+        "planets": len(planets),
+        "production": sum(planet.production for planet in planets),
+        "ships": sum(planet.ships for planet in planets) + sum(fleet.ships for fleet in fleets),
+    }
+
+
+def _max_economy(steps: list[Any], player: int) -> dict[str, int]:
+    best = {"planets": 0, "production": 0, "ships": 0}
+    for step_index in range(len(steps)):
+        economy = _economy_at_step(steps, player, step_index)
+        best["planets"] = max(best["planets"], economy["planets"])
+        best["production"] = max(best["production"], economy["production"])
+        best["ships"] = max(best["ships"], economy["ships"])
+    return best
+
+
+def _best_opponent_snapshot(
+    snapshots: dict[int, dict[int, dict[str, int]]],
+    player: int,
+    step: int,
+    field_name: str,
+) -> int:
+    values = [
+        economy_by_step[step][field_name]
+        for owner, economy_by_step in snapshots.items()
+        if owner != player and step in economy_by_step
+    ]
+    return max(values) if values else 0
+
+
+def _safe_rate(numerator: int | None | object, denominator: int | None | object) -> float:
+    try:
+        den = int(denominator or 0)
+        if den <= 0:
+            return 0.0
+        return float(numerator or 0) / den
+    except (TypeError, ValueError):
+        return 0.0
     return []
 
 

@@ -3,6 +3,7 @@ import unittest
 
 from orbit_wars_bot.replay_analysis import (
     first_launch_examples_from_replay,
+    opponent_profile_rows_from_replay,
     summarize_replay_policy,
     target_overcommitment_rows_from_replay,
 )
@@ -252,6 +253,162 @@ class ReplayAnalysisTests(unittest.TestCase):
         self.assertEqual(rows[0]["capture_sized_launches"], 2)
         self.assertEqual(rows[0]["has_single_sufficient_launch"], 1)
         self.assertEqual(rows[0]["overfill_ships"], 6)
+
+    def test_opponent_profile_rows_classify_fast_exact_opening(self):
+        replay = {
+            "info": {"TeamNames": ["Fast", "Slow"]},
+            "steps": [
+                [
+                    {
+                        "observation": {
+                            "player": 0,
+                            "step": 0,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 30, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 30, 1],
+                                [3, -1, 10.0, 0.0, 1.0, 5, 4],
+                                [4, -1, 10.0, 10.0, 1.0, 6, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [],
+                        "reward": 1,
+                    },
+                    {
+                        "observation": {
+                            "player": 1,
+                            "step": 0,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 30, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 30, 1],
+                                [3, -1, 10.0, 0.0, 1.0, 5, 4],
+                                [4, -1, 10.0, 10.0, 1.0, 6, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [],
+                        "reward": -1,
+                    },
+                ],
+                [
+                    {
+                        "observation": {
+                            "player": 0,
+                            "step": 1,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 30, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 30, 1],
+                                [3, -1, 10.0, 0.0, 1.0, 5, 4],
+                                [4, -1, 10.0, 10.0, 1.0, 6, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [[1, 0.0, 6], [2, 0.0, 7]],
+                        "reward": 1,
+                    },
+                    {
+                        "observation": {
+                            "player": 1,
+                            "step": 1,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 30, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 30, 1],
+                                [3, -1, 10.0, 0.0, 1.0, 5, 4],
+                                [4, -1, 10.0, 10.0, 1.0, 6, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [],
+                        "reward": -1,
+                    },
+                ],
+            ],
+        }
+
+        rows = opponent_profile_rows_from_replay(replay, replay_id="episode-fast")
+
+        self.assertEqual(rows[0]["archetype"], "fast_exact_capturer")
+        self.assertEqual(rows[0]["opening_archetype"], "fast_exact_capturer")
+        self.assertEqual(rows[0]["capture_sized_neutral_launches"], 2)
+        self.assertEqual(rows[0]["high_production_neutral_launches"], 2)
+        self.assertEqual(rows[0]["loss_mode"], "win")
+
+    def test_opponent_profile_rows_label_production_deficit_loss(self):
+        def step(step_index):
+            planets = [
+                [1, 0, 0.0, 0.0, 1.0, 20, 2],
+                [2, 1, 20.0, 0.0, 1.0, 20, 8],
+            ]
+            return [
+                {
+                    "observation": {"player": 0, "step": step_index, "planets": planets, "fleets": []},
+                    "action": [],
+                    "reward": -1,
+                },
+                {
+                    "observation": {"player": 1, "step": step_index, "planets": planets, "fleets": []},
+                    "action": [],
+                    "reward": 1,
+                },
+            ]
+
+        replay = {"info": {"TeamNames": ["Ours", "Them"]}, "steps": [step(i) for i in range(60)]}
+
+        rows = opponent_profile_rows_from_replay(replay, replay_id="episode-loss")
+
+        self.assertEqual(rows[0]["team"], "Ours")
+        self.assertEqual(rows[0]["production_50"], 2)
+        self.assertEqual(rows[0]["best_opponent_production_50"], 8)
+        self.assertEqual(rows[0]["loss_mode"], "production_deficit_50")
+
+    def test_opponent_profile_rows_classify_soft_neutral_opening(self):
+        replay = {
+            "info": {"TeamNames": ["Soft", "Other"]},
+            "steps": [
+                [
+                    {
+                        "observation": {
+                            "player": 0,
+                            "step": 0,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 40, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 40, 1],
+                                [3, -1, 20.0, 0.0, 1.0, 30, 4],
+                                [4, -1, 20.0, 10.0, 1.0, 30, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [[1, 0.0, 12], [2, 0.0, 12]],
+                        "reward": -1,
+                    },
+                    {
+                        "observation": {
+                            "player": 1,
+                            "step": 0,
+                            "planets": [
+                                [1, 0, 0.0, 0.0, 1.0, 40, 1],
+                                [2, 0, 0.0, 10.0, 1.0, 40, 1],
+                                [3, -1, 20.0, 0.0, 1.0, 30, 4],
+                                [4, -1, 20.0, 10.0, 1.0, 30, 4],
+                                [5, 1, 80.0, 80.0, 1.0, 30, 1],
+                            ],
+                            "fleets": [],
+                        },
+                        "action": [],
+                        "reward": 1,
+                    },
+                ]
+            ],
+        }
+
+        rows = opponent_profile_rows_from_replay(replay, replay_id="episode-soft")
+
+        self.assertEqual(rows[0]["opening_archetype"], "soft_neutral_expander")
 
 
 if __name__ == "__main__":
