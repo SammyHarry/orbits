@@ -2376,6 +2376,30 @@ class MissionTests(unittest.TestCase):
         self.assertAlmostEqual(moves[0][1], 0.0)
         self.assertGreaterEqual(moves[0][2], 14)
 
+    def test_frontier_logistics_counts_friendly_inbound_supply(self):
+        obs = {
+            "player": 0,
+            "step": 120,
+            "planets": [
+                [1, 0, 55.0, 80.0, 1.0, 8, 4],
+                [2, 0, 20.0, 80.0, 1.0, 90, 3],
+                [3, 0, 15.0, 65.0, 1.0, 40, 1],
+                [4, 1, 75.0, 80.0, 1.0, 60, 3],
+            ],
+            "fleets": [
+                [10, 0, 40.0, 80.0, 0.0, 2, 30],
+            ],
+            "initial_planets": [
+                [2, 0, 20.0, 80.0, 1.0, 10, 3],
+                [4, 1, 75.0, 80.0, 1.0, 10, 3],
+            ],
+            "angular_velocity": 0.0,
+        }
+
+        moves = frontier_logistics_moves(parse_observation(obs))
+
+        self.assertEqual(moves, [])
+
     def test_frontier_logistics_can_disable_passive_supply(self):
         obs = {
             "player": 0,

@@ -322,6 +322,7 @@ FRONTIER_SUPPLY_BACKLINE_MARGIN = 16.0
 FRONTIER_SUPPLY_MIN_SEND = 14
 FRONTIER_SUPPLY_TARGET_MIN_SHIPS = 24
 FRONTIER_SUPPLY_TARGET_PRODUCTION_FACTOR = 7
+FRONTIER_SUPPLY_FRIENDLY_ARRIVAL_WINDOW = 24.0
 ECONOMY_FINISHER_MIN_STEP = 90
 ECONOMY_FINISHER_MAX_STEP = 430
 ECONOMY_FINISHER_MIN_PRODUCTION_RATIO = 1.35
@@ -2865,7 +2866,8 @@ def _frontier_supply_move(
             FRONTIER_SUPPLY_TARGET_MIN_SHIPS,
             int(target.production * FRONTIER_SUPPLY_TARGET_PRODUCTION_FACTOR + max(0.0, FRONTIER_SUPPLY_FRONTIER_DISTANCE - enemy_distance) * 0.25),
         )
-        deficit = desired - target.ships
+        friendly_inbound = _frontier_friendly_inbound_ships(state, forecast, target)
+        deficit = desired - (target.ships + friendly_inbound)
         if deficit < FRONTIER_SUPPLY_MIN_SEND:
             continue
         ships = min(FRONTIER_LOGISTICS_MAX_SEND, max(FRONTIER_SUPPLY_MIN_SEND, deficit))
@@ -2891,6 +2893,18 @@ def _frontier_supply_move(
         return None
     _score, source, target, ships, angle = best
     return source, target, ships, angle
+
+
+def _frontier_friendly_inbound_ships(
+    state: GameState,
+    forecast: CombatForecast,
+    target: Planet,
+) -> int:
+    return sum(
+        arrival.ships
+        for arrival in forecast.arrivals_for(target.id)
+        if arrival.owner == state.player and arrival.eta <= FRONTIER_SUPPLY_FRIENDLY_ARRIVAL_WINDOW
+    )
 
 
 def _frontier_logistics_source(
