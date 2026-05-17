@@ -1,8 +1,9 @@
 import math
 import unittest
 
-from orbit_wars_bot.agent import agent
+from orbit_wars_bot.agent import agent, agent_with_scorer
 from orbit_wars_bot.game import CENTER, angle_reaches_target, parse_observation, segment_intersects_circle
+from orbit_wars_bot.memory import MemoryBank
 
 
 class AgentTests(unittest.TestCase):
@@ -155,6 +156,29 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(moves[0][0], 1)
         self.assertAlmostEqual(moves[0][1], math.atan2(5.0, -20.0))
         self.assertEqual(moves[0][2], 35)
+
+    def test_agent_infers_missing_step_for_nonzero_player_observations(self):
+        base_obs = {
+            "player": 1,
+            "planets": [
+                [1, 0, 90.0, 90.0, 1.0, 10, 1],
+                [2, 1, 10.0, 10.0, 1.0, 10, 1],
+                [3, -1, 20.0, 10.0, 1.0, 5, 2],
+            ],
+            "fleets": [],
+            "initial_planets": [
+                [1, 0, 90.0, 90.0, 1.0, 10, 1],
+                [2, 1, 10.0, 10.0, 1.0, 10, 1],
+                [3, -1, 20.0, 10.0, 1.0, 5, 2],
+            ],
+            "angular_velocity": 0.0,
+        }
+        memory_bank = MemoryBank()
+
+        agent_with_scorer(base_obs, scorer=None, sequence_predictor=None, memory_bank=memory_bank)
+        agent_with_scorer(base_obs, scorer=None, sequence_predictor=None, memory_bank=memory_bank)
+
+        self.assertEqual(memory_bank.memories[1].last_step, 1)
 
 
 if __name__ == "__main__":

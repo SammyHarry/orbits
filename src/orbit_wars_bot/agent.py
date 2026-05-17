@@ -62,9 +62,15 @@ def agent_with_scorer(
     sequence_predictor: GraphSequencePredictor | None = None,
     memory_bank: MemoryBank | None = None,
 ) -> list[list[float | int]]:
+    bank = memory_bank or _MEMORY_BANK
+    missing_step = _observation_missing_step(obs)
     state = parse_observation(obs)
-    memory = (memory_bank or _MEMORY_BANK).update(state)
-    override_moves = _policy_override_moves(obs, None, state, memory)
+    if missing_step:
+        state = bank.infer_missing_step(state)
+    policy_obs = _observation_with_step(obs, state.step) if missing_step else obs
+
+    memory = bank.update(state)
+    override_moves = _policy_override_moves(policy_obs, None, state, memory)
     if override_moves is not None:
         return override_moves
     forecast = CombatForecast(state, horizon=110)
@@ -199,6 +205,20 @@ def agent_with_scorer(
             reserved_neutral_target_ids.add(move.target.id)
 
     return moves
+
+
+def _observation_missing_step(obs: Any) -> bool:
+    if isinstance(obs, dict):
+        return "step" not in obs and "turn" not in obs
+    return not hasattr(obs, "step") and not hasattr(obs, "turn")
+
+
+def _observation_with_step(obs: Any, step: int) -> Any:
+    if isinstance(obs, dict):
+        enriched = dict(obs)
+        enriched["step"] = int(step)
+        return enriched
+    return obs
 
 
 def _choose_scorer_move(
@@ -422,8 +442,6 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
         return False
 
     source = state.my_planets[0]
-    if source.production != 1:
-        return False
     shape = state.initial_planets or state.planets
     initial_by_id = {planet.id: planet for planet in shape}
     source_shape = initial_by_id.get(source.id, source)
@@ -440,7 +458,18 @@ def _public_heuristic_exact_fanout_4p_opening_map(state: Any) -> bool:
 
     cheap = sum(1 for planet, _gap in close_neutrals if planet.ships <= 12 and planet.production >= 2)
     high_value = sum(1 for planet, _gap in close_neutrals if planet.ships <= 24 and planet.production >= 4)
-    return cheap >= 5 and high_value <= 1 or _public_heuristic_static_prize_recovery_map(state, source, close_neutrals)
+    close_static_prize = any(
+        not planet.is_orbiting and planet.production >= 4 and planet.ships <= 12 and gap <= 25.0
+        for planet, gap in close_neutrals
+    )
+    if source.production == 1:
+        return (cheap >= 5 and high_value <= 1) or close_static_prize
+    if source.production >= 5:
+        return any(
+            not planet.is_orbiting and planet.production >= 5 and planet.ships <= 12 and gap <= 35.0
+            for planet, gap in close_neutrals
+        )
+    return False
 
 
 def _public_heuristic_exact_fanout_moves(state: Any, moves: list[list[float | int]]) -> list[list[float | int]]:
@@ -535,23 +564,6 @@ def _public_heuristic_blocker_safe_moves(state: Any, moves: list[list[float | in
             continue
         safe.append(move)
     return safe, blocked_target_ids
-
-
-def _public_heuristic_static_prize_recovery_map(state: Any, source: Any, close_neutrals: list[tuple[Any, float]]) -> bool:
-    if state.step > 8 or source.production != 1:
-        return False
-    for target, gap in close_neutrals:
-        current = state.planets_by_id.get(target.id, target)
-        if current.owner != -1 or current.is_orbiting or current.production < 4 or current.ships > 12 or gap > 25.0:
-            continue
-        ships = int(current.ships) + 1
-        if ships > source.ships:
-            continue
-        angle = safe_intercept_angle(source, current, ships, state.angular_velocity)
-        if angle is None:
-            continue
-        return True
-    return False
 
 
 def _public_heuristic_known_bad_moving_blocker(state: Any, source: Any, target: Any, ships: int, angle: float) -> bool:

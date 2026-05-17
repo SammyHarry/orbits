@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 
 from .game import Fleet, GameState, Planet, distance, fleet_speed, safe_intercept_angle
@@ -407,6 +407,12 @@ class AgentMemory:
 @dataclass
 class MemoryBank:
     memories: dict[int, AgentMemory] = field(default_factory=dict)
+
+    def infer_missing_step(self, state: GameState) -> GameState:
+        memory = self.memories.get(state.player)
+        if memory is None or memory.game_key != _game_key(state) or memory.last_step is None:
+            return state
+        return replace(state, step=memory.last_step + 1)
 
     def update(self, state: GameState) -> AgentMemory:
         memory = self.memories.setdefault(state.player, AgentMemory())

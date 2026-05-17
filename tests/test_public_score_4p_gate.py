@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from orbit_wars_bot.agent import (
@@ -5,7 +6,7 @@ from orbit_wars_bot.agent import (
     _public_heuristic_exact_fanout_moves,
     _public_score_4p_opening_map,
 )
-from orbit_wars_bot.game import parse_observation
+from orbit_wars_bot.game import first_planet_hit_on_ray, parse_observation
 
 
 def _obs(planets, initial_planets=None, step=0, player=0):
@@ -137,7 +138,7 @@ class PublicScore4pGateTests(unittest.TestCase):
         self.assertFalse(_public_score_4p_opening_map(state))
         self.assertTrue(_public_heuristic_exact_fanout_4p_opening_map(state))
 
-    def test_late_low_production_close_static_prize_does_not_reopen_exact_overlay(self):
+    def test_low_production_close_static_prize_gets_exact_overlay(self):
         planets = [
             [1, 0, 70.0, 72.0, 1.0, 13, 1],
             [2, 1, 25.0, 72.0, 1.0, 10, 1],
@@ -163,12 +164,19 @@ class PublicScore4pGateTests(unittest.TestCase):
         initial = [[p[0], -1, *p[2:]] for p in planets]
         state = parse_observation(_obs(planets, initial, step=12))
 
-        self.assertFalse(_public_heuristic_exact_fanout_4p_opening_map(state))
+        self.assertTrue(_public_heuristic_exact_fanout_4p_opening_map(state))
         moves = _public_heuristic_exact_fanout_moves(state, [])
 
-        self.assertEqual(moves, [])
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0][0], 1)
+        self.assertEqual(moves[0][2], 13)
+        source = state.planets_by_id[1]
+        hit = first_planet_hit_on_ray(state, source, float(moves[0][1]))
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0].id, 5)
+        self.assertTrue(math.isfinite(float(moves[0][1])))
 
-    def test_high_production_source_does_not_use_public_heuristic_exact_overlay(self):
+    def test_high_production_source_grabs_cheap_static_prize(self):
         planets = [
             [1, 0, 70.0, 72.0, 1.0, 20, 5],
             [2, 1, 25.0, 72.0, 1.0, 10, 5],
@@ -194,10 +202,15 @@ class PublicScore4pGateTests(unittest.TestCase):
         initial = [[p[0], -1, *p[2:]] for p in planets]
         state = parse_observation(_obs(planets, initial, step=2))
 
-        self.assertFalse(_public_heuristic_exact_fanout_4p_opening_map(state))
+        self.assertTrue(_public_heuristic_exact_fanout_4p_opening_map(state))
         moves = _public_heuristic_exact_fanout_moves(state, [])
 
-        self.assertEqual(moves, [])
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0][0], 1)
+        self.assertEqual(moves[0][2], 11)
+        hit = first_planet_hit_on_ray(state, state.planets_by_id[1], float(moves[0][1]))
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0].id, 5)
 
     def test_public_heuristic_moves_drop_static_target_blocked_by_moving_planet(self):
         planets = [
