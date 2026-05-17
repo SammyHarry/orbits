@@ -337,7 +337,8 @@ def _policy_override_moves(obs: Any, config: Any | None, state: Any, memory: Any
     player_count = _observed_player_count(state)
     if player_count == 2 and len(state.planets) >= 20:
         memory.policy_override = "public_score"
-        return _public_score_proxy_agent(obs, config)
+        moves = _public_score_proxy_agent(obs, config)
+        return _public_score_2p_consolidated_moves(state, moves)
 
     if player_count != 4:
         return None
@@ -364,6 +365,25 @@ def _policy_override_moves(obs: Any, config: Any | None, state: Any, memory: Any
     if override == "value_rush":
         return _productive_orbiting_subpolicy(obs, config)
     return None
+
+
+def _public_score_2p_consolidated_moves(state: Any, moves: list[list[float | int]]) -> list[list[float | int]]:
+    if not _should_allow_passive_frontier_supply(state):
+        return moves
+
+    used_source_ids = {int(move[0]) for move in moves if len(move) >= 3}
+    logistics_moves = frontier_logistics_moves(
+        state,
+        forecast=CombatForecast(state, horizon=110),
+        allow_passive_supply=True,
+    )
+    if not logistics_moves:
+        return moves
+
+    supply_move = logistics_moves[0]
+    if len(supply_move) < 3 or int(supply_move[0]) in used_source_ids:
+        return moves
+    return [*moves, supply_move]
 
 
 def _public_score_4p_opening_map(state: Any) -> bool:
