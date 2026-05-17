@@ -27,6 +27,7 @@ from orbit_wars_bot.benchmark import (
 )
 from orbit_wars_bot.opponents import get_opponent
 from kaggle_import import load_orbit_wars_make
+from parallelism import auto_batch_size, batches
 
 SNAPSHOT_STEPS = (50, 100, 200)
 PROFILE_CHOICES = ("smoke", "gauntlet", "hard", "elite", "v40", "v43")
@@ -64,8 +65,11 @@ class GameResult:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=PROFILE_CHOICES, default="smoke")
+    parser.add_argument("--suite", action="append", default=None, help="Run only suites whose name contains this text. May be repeated.")
+    parser.add_argument("--max-seeds-per-suite", type=int, default=None, help="Cap each selected suite to its first N seeds for quick iteration.")
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=_default_jobs(), help="Parallel game workers. Use 1 for deterministic single-process runs.")
+    parser.add_argument("--batch-size", type=int, default=None, help="Games per worker task. Defaults to an automatic size that reuses imports without starving workers.")
     parser.add_argument("--fail-on-target", action="store_true", help="Exit non-zero when any aspirational target is missed.")
     args = parser.parse_args()
     if args.jobs < 1:
@@ -78,9 +82,12 @@ def main() -> int:
         print('Missing dependency: pip install "kaggle-environments>=1.28.0"', file=sys.stderr)
         return 2
 
-    specs = _suite_specs(args.profile)
+    specs = _filtered_suite_specs(args.profile, args.suite, args.max_seeds_per_suite)
+    if not specs:
+        print("No suites selected.", file=sys.stderr)
+        return 2
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    results_by_spec = _run_specs(specs, args.jobs)
+    results_by_spec = _run_specs(specs, args.jobs, args.batch_size)
     rows = []
     for spec_index, spec in enumerate(specs):
         results = sorted(results_by_spec[spec_index], key=lambda result: result.seed)
@@ -182,7 +189,29 @@ def _suite_specs(profile: str) -> list[SuiteSpec]:
     ]
 
 
-def _run_specs(specs: list[SuiteSpec], jobs: int) -> dict[int, list[GameResult]]:
+def _filtered_suite_specs(profile: str, suite_filters: list[str] | None, max_seeds_per_suite: int | None) -> list[SuiteSpec]:
+    specs = _suite_specs(profile)
+    if suite_filters:
+        filters = tuple(value.lower() for value in suite_filters)
+        specs = [spec for spec in specs if any(value in spec.name.lower() for value in filters)]
+    if max_seeds_per_suite is not None:
+        if max_seeds_per_suite < 1:
+            raise SystemExit("--max-seeds-per-suite must be >= 1")
+        specs = [
+            SuiteSpec(
+                name=spec.name,
+                players=spec.players,
+                opponent=spec.opponent,
+                seeds=spec.seeds[:max_seeds_per_suite],
+                target_wins=min(spec.target_wins, max_seeds_per_suite),
+                target_avg_delta=spec.target_avg_delta,
+            )
+            for spec in specs
+        ]
+    return specs
+
+
+def _run_specs(specs: list[SuiteSpec], jobs: int, batch_size: int | None = None) -> dict[int, list[GameResult]]:
     game_jobs = [
         GameJob(spec_index=spec_index, players=spec.players, opponent=spec.opponent, seed=seed)
         for spec_index, spec in enumerate(specs)
@@ -190,20 +219,38 @@ def _run_specs(specs: list[SuiteSpec], jobs: int) -> dict[int, list[GameResult]]
     ]
     results_by_spec: dict[int, list[GameResult]] = {index: [] for index in range(len(specs))}
     if jobs == 1 or len(game_jobs) <= 1:
-        for job in game_jobs:
-            result = _run_game_job(job)
+        for result in _run_game_batch(game_jobs):
             results_by_spec[result.spec_index].append(result)
         return results_by_spec
 
+    game_batches = batches(game_jobs, batch_size or _default_batch_size(game_jobs, jobs))
     with ProcessPoolExecutor(max_workers=jobs) as executor:
-        for result in executor.map(_run_game_job, game_jobs):
-            results_by_spec[result.spec_index].append(result)
+        for result_batch in executor.map(_run_game_batch, game_batches):
+            for result in result_batch:
+                results_by_spec[result.spec_index].append(result)
     return results_by_spec
 
 
 def _run_game_job(job: GameJob) -> GameResult:
     make = _load_kaggle_make()
     opponent = get_opponent(job.opponent)
+    return _run_game_job_with(make, opponent, job)
+
+
+def _run_game_batch(game_jobs: list[GameJob]) -> list[GameResult]:
+    make = _load_kaggle_make()
+    opponents: dict[str, object] = {}
+    results: list[GameResult] = []
+    for job in game_jobs:
+        opponent = opponents.get(job.opponent)
+        if opponent is None:
+            opponent = get_opponent(job.opponent)
+            opponents[job.opponent] = opponent
+        results.append(_run_game_job_with(make, opponent, job))
+    return results
+
+
+def _run_game_job_with(make, opponent, job: GameJob) -> GameResult:
     env = make("orbit_wars", configuration={"seed": job.seed}, debug=False)
     env.run(make_roster(agent, opponent, player_count=job.players))
     production_by_step: dict[int, int | None] = {}
@@ -221,6 +268,13 @@ def _run_game_job(job: GameJob) -> GameResult:
         production_by_step=production_by_step,
         ships_by_step=ships_by_step,
     )
+
+
+def _default_batch_size(game_jobs: list[GameJob], jobs: int) -> int:
+    expensive_prefixes = ("submission:", "archive:", "file:", "external:")
+    if any(job.opponent.startswith(expensive_prefixes) for job in game_jobs):
+        return auto_batch_size(len(game_jobs), jobs)
+    return 1
 
 
 def _load_kaggle_make():

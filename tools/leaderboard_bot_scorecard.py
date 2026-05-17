@@ -20,6 +20,7 @@ from orbit_wars_bot.agent import agent
 from orbit_wars_bot.benchmark import first_capture_delta_vs_fastest, first_planet_gain_step, make_roster, summarize_rewards
 from orbit_wars_bot.opponents import external_file_bot
 from kaggle_import import load_orbit_wars_make
+from parallelism import auto_batch_size, batches
 
 DEFAULT_BOTS = (
     Path("/Users/samharrington/Downloads/[LB]_[SCORE]_[1101+].ipynb"),
@@ -43,6 +44,7 @@ def main() -> int:
     parser.add_argument("--players", type=int, nargs="+", choices=(2, 4), default=[2])
     parser.add_argument("--seeds", default="620-624", help="Seed list/range, for example 620-624 or 620,623,638.")
     parser.add_argument("--jobs", type=int, default=_default_jobs())
+    parser.add_argument("--batch-size", type=int, default=None, help="Games per worker task. Defaults to an automatic size.")
     parser.add_argument("--target-wins", type=int, default=None, help="Total win target across all games.")
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--fail-on-target", action="store_true")
@@ -74,6 +76,7 @@ def main() -> int:
     rows = _run_jobs(
         [GameJob(bot_path=bot, players=players, seed=seed) for bot in bot_paths for players in args.players for seed in seeds],
         args.jobs,
+        args.batch_size,
     )
     output = args.output or _default_output_path()
     _write(rows, output)
@@ -83,12 +86,13 @@ def main() -> int:
     return 0
 
 
-def _run_jobs(jobs: list[GameJob], workers: int) -> list[dict[str, object]]:
+def _run_jobs(jobs: list[GameJob], workers: int, batch_size: int | None = None) -> list[dict[str, object]]:
     if workers == 1 or len(jobs) <= 1:
-        return [_run_game_job(job) for job in jobs]
+        return _run_game_batch(jobs)
+    job_batches = batches(jobs, batch_size or auto_batch_size(len(jobs), workers))
     with ProcessPoolExecutor(max_workers=workers) as executor:
         return sorted(
-            executor.map(_run_game_job, jobs),
+            (row for row_batch in executor.map(_run_game_batch, job_batches) for row in row_batch),
             key=lambda row: (str(row["bot"]), int(row["players"]), int(row["seed"])),
         )
 
@@ -96,6 +100,23 @@ def _run_jobs(jobs: list[GameJob], workers: int) -> list[dict[str, object]]:
 def _run_game_job(job: GameJob) -> dict[str, object]:
     make = load_orbit_wars_make()
     opponent = external_file_bot(job.bot_path)
+    return _run_game_job_with(make, opponent, job)
+
+
+def _run_game_batch(jobs: list[GameJob]) -> list[dict[str, object]]:
+    make = load_orbit_wars_make()
+    opponents: dict[Path, object] = {}
+    rows: list[dict[str, object]] = []
+    for job in jobs:
+        opponent = opponents.get(job.bot_path)
+        if opponent is None:
+            opponent = external_file_bot(job.bot_path)
+            opponents[job.bot_path] = opponent
+        rows.append(_run_game_job_with(make, opponent, job))
+    return rows
+
+
+def _run_game_job_with(make, opponent, job: GameJob) -> dict[str, object]:
     env = make("orbit_wars", configuration={"seed": job.seed}, debug=False)
     env.run(make_roster(agent, opponent, player_count=job.players))
     reward = env.steps[-1][0].reward

@@ -26,6 +26,7 @@ from orbit_wars_bot.benchmark import (
 )
 from orbit_wars_bot.opponents import get_opponent
 from kaggle_import import load_orbit_wars_make
+from parallelism import auto_batch_size, batches
 
 DEFAULT_OPPONENTS = [
     "starter",
@@ -71,6 +72,7 @@ def main() -> int:
     parser.add_argument("--players", type=int, nargs="+", choices=(2, 4), default=[2, 4])
     parser.add_argument("--opponents", nargs="+", default=DEFAULT_OPPONENTS)
     parser.add_argument("--jobs", type=int, default=_default_jobs(), help="Parallel game workers. Use 1 for deterministic single-process runs.")
+    parser.add_argument("--batch-size", type=int, default=None, help="Games per worker task. Defaults to an automatic size.")
     parser.add_argument("--save-dir", type=Path, default=ROOT / "runs")
     parser.add_argument("--no-save", action="store_true", help="Print results only; do not write run CSV files.")
     args = parser.parse_args()
@@ -88,7 +90,7 @@ def main() -> int:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     saved_rows: list[dict[str, str | int | float]] = []
     combos = [(player_count, opponent_name) for player_count in args.players for opponent_name in args.opponents]
-    results_by_combo = _run_matrix(combos, args.seed_start, args.games, args.jobs)
+    results_by_combo = _run_matrix(combos, args.seed_start, args.games, args.jobs, args.batch_size)
 
     snapshot_columns = ",".join(f"avg_production_{step},avg_ships_{step}" for step in SNAPSHOT_STEPS)
     print(
@@ -153,6 +155,7 @@ def _run_matrix(
     seed_start: int,
     games: int,
     jobs: int,
+    batch_size: int | None = None,
 ) -> dict[int, list[MatrixResult]]:
     game_jobs = [
         MatrixJob(combo_index=combo_index, players=players, opponent=opponent, seed=seed_start + offset)
@@ -161,20 +164,38 @@ def _run_matrix(
     ]
     results_by_combo: dict[int, list[MatrixResult]] = {index: [] for index in range(len(combos))}
     if jobs == 1 or len(game_jobs) <= 1:
-        for job in game_jobs:
-            result = _run_game_job(job)
+        for result in _run_game_batch(game_jobs):
             results_by_combo[result.combo_index].append(result)
         return results_by_combo
 
+    game_batches = batches(game_jobs, batch_size or _default_batch_size(game_jobs, jobs))
     with ProcessPoolExecutor(max_workers=jobs) as executor:
-        for result in executor.map(_run_game_job, game_jobs):
-            results_by_combo[result.combo_index].append(result)
+        for result_batch in executor.map(_run_game_batch, game_batches):
+            for result in result_batch:
+                results_by_combo[result.combo_index].append(result)
     return results_by_combo
 
 
 def _run_game_job(job: MatrixJob) -> MatrixResult:
     make = _load_kaggle_make()
     opponent = get_opponent(job.opponent)
+    return _run_game_job_with(make, opponent, job)
+
+
+def _run_game_batch(game_jobs: list[MatrixJob]) -> list[MatrixResult]:
+    make = _load_kaggle_make()
+    opponents: dict[str, object] = {}
+    results: list[MatrixResult] = []
+    for job in game_jobs:
+        opponent = opponents.get(job.opponent)
+        if opponent is None:
+            opponent = get_opponent(job.opponent)
+            opponents[job.opponent] = opponent
+        results.append(_run_game_job_with(make, opponent, job))
+    return results
+
+
+def _run_game_job_with(make, opponent, job: MatrixJob) -> MatrixResult:
     env = make("orbit_wars", configuration={"seed": job.seed}, debug=False)
     env.run(make_roster(agent, opponent, player_count=job.players))
     production_by_step: dict[int, int | None] = {}
@@ -192,6 +213,13 @@ def _run_game_job(job: MatrixJob) -> MatrixResult:
         production_by_step=production_by_step,
         ships_by_step=ships_by_step,
     )
+
+
+def _default_batch_size(game_jobs: list[MatrixJob], jobs: int) -> int:
+    expensive_prefixes = ("submission:", "archive:", "file:", "external:")
+    if any(job.opponent.startswith(expensive_prefixes) for job in game_jobs):
+        return auto_batch_size(len(game_jobs), jobs)
+    return 1
 
 
 def _load_kaggle_make():

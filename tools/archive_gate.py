@@ -35,6 +35,7 @@ from orbit_wars_bot.benchmark import (
     summarize_rewards,
 )
 from kaggle_import import load_orbit_wars_make
+from parallelism import auto_batch_size, batches
 
 SNAPSHOT_STEPS = (50, 100, 200)
 DEFAULT_ARCHIVES = (
@@ -75,6 +76,7 @@ def main() -> int:
     parser.add_argument("--seeds", default="600-609", help="Seed list or range, for example 600-609 or 600,603,606.")
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=_default_jobs(), help="Parallel game workers. Use 1 for serial execution.")
+    parser.add_argument("--batch-size", type=int, default=None, help="Games per worker task. Defaults to an automatic size.")
     args = parser.parse_args()
     if args.jobs < 1:
         print("--jobs must be >= 1", file=sys.stderr)
@@ -102,7 +104,7 @@ def main() -> int:
                 for players in args.players:
                     rows.extend(_run_archive_suite(make, timestamp, archive, opponent, players, seeds))
     else:
-        rows = _run_archive_jobs(timestamp, archives, tuple(args.players), seeds, args.jobs)
+        rows = _run_archive_jobs(timestamp, archives, tuple(args.players), seeds, args.jobs, args.batch_size)
 
     output = args.output or _default_output_path()
     _write(rows, output)
@@ -191,6 +193,7 @@ def _run_archive_jobs(
     players_values: tuple[int, ...],
     seeds: tuple[int, ...],
     jobs: int,
+    batch_size: int | None = None,
 ) -> list[dict[str, object]]:
     game_jobs = [
         ArchiveGameJob(timestamp=timestamp, archive=archive, players=players, seed=seed, seat=seat)
@@ -199,15 +202,25 @@ def _run_archive_jobs(
         for seed in seeds
         for seat in range(players)
     ]
+    game_batches = batches(game_jobs, batch_size or auto_batch_size(len(game_jobs), jobs))
     with ProcessPoolExecutor(max_workers=jobs) as executor:
         return sorted(
-            executor.map(_run_archive_game_job, game_jobs),
+            (row for row_batch in executor.map(_run_archive_job_batch, game_batches) for row in row_batch),
             key=lambda row: (str(row["archive"]), int(row["players"]), int(row["seed"]), int(row["seat"])),
         )
 
 
 def _run_archive_game_job(job: ArchiveGameJob) -> dict[str, object]:
     make = load_orbit_wars_make()
+    return _run_archive_game_job_with(make, job)
+
+
+def _run_archive_job_batch(game_jobs: list[ArchiveGameJob]) -> list[dict[str, object]]:
+    make = load_orbit_wars_make()
+    return [_run_archive_game_job_with(make, job) for job in game_jobs]
+
+
+def _run_archive_game_job_with(make: Callable, job: ArchiveGameJob) -> dict[str, object]:
     opponent_agent = _load_archive_agent_cached(job.archive)
     roster = [opponent_agent] * job.players
     roster[job.seat] = current_agent
